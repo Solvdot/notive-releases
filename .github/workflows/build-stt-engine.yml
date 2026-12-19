@@ -1,0 +1,65 @@
+# 축어록 플러그인의 Windows 엔진(whisper.cpp whisper-server)을 공개 소스에서 빌드해 stt-engine-v1 릴리즈에 올린다.
+# MinGW(MSYS2)로 정적 링크해 실행 파일 하나로 만든다. GPU는 Vulkan(vulkan-1.dll은 그래픽 드라이버가 제공).
+name: Build STT engine (Windows)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-headers
+      - name: Fetch whisper.cpp v1.9.6
+        run: |
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
+          test "$(git -C w rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
+      - name: Build
+        run: |
+          cmake -S w -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build --target whisper-server
+          mkdir out
+          cp build/bin/whisper-server.exe out/whisper-server-windows-x64.exe
+          strip out/whisper-server-windows-x64.exe
+      - name: Check DLL imports
+        run: |
+          objdump -p out/whisper-server-windows-x64.exe | grep "DLL Name" | tee imports.txt
+          ! grep -Ei "libstdc|libgcc|libwinpthread|libgomp" imports.txt
+      - name: Smoke test
+        run: |
+          base=https://github.com/${GITHUB_REPOSITORY}/releases/download/stt-engine-v1
+          mkdir smoke && cp out/whisper-server-windows-x64.exe smoke/
+          cp /ucrt64/bin/vulkan-1.dll smoke/
+          cd smoke
+          curl -fsSLO "$base/ggml-small.bin" && curl -fsSLO "$base/ggml-silero-v5.1.2.bin"
+          ./whisper-server-windows-x64.exe --host 127.0.0.1 --port 8917 -ng -l en --vad -vm ggml-silero-v5.1.2.bin -m ggml-small.bin > server.log 2>&1 &
+          for i in $(seq 1 120); do curl -fs http://127.0.0.1:8917/health >/dev/null && break; sleep 1; done
+          out=$(curl -fsS http://127.0.0.1:8917/inference -F response_format=json -F file=@../w/samples/jfk.wav) || { cat server.log; exit 1; }
+          echo "$out"
+          kill %1
+          echo "$out" | grep -qi country
+      - name: Upload to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload stt-engine-v1 out/whisper-server-windows-x64.exe -R "$GITHUB_REPOSITORY" --clobber
