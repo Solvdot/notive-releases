@@ -2,6 +2,8 @@
 cmake_minimum_required(VERSION 3.15)
 project(notive-diarize CXX C)
 set(CMAKE_CXX_STANDARD 17)
+# Windows: sherpa-onnx와 ONNX Runtime이 정적 런타임(/MT)이라 실행 파일도 같아야 링크된다.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 foreach(option PYTHON TESTS PORTAUDIO WEBSOCKET BINARY TTS JNI CHECK)
   set(SHERPA_ONNX_ENABLE_${option} OFF CACHE BOOL "" FORCE)
