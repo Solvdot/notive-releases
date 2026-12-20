@@ -1,0 +1,41 @@
+# 축어록 플러그인의 Windows 화자 분리 실행 파일(sherpa-onnx)을 공개 소스에서 빌드해 stt-diarize-v1 릴리즈에 올린다.
+name: Build diarization engine (Windows)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch sherpa-onnx v2.0.3
+        run: |
+          git clone --depth 1 --branch v2.0.3 https://github.com/k2-fsa/sherpa-onnx "$RUNNER_TEMP/sherpa"
+          test "$(git -C "$RUNNER_TEMP/sherpa" rev-parse HEAD)" = 38016c6e0622e90bf417c35e8b47e0eb805af417
+      - name: Build
+        run: |
+          cmake -S diarize -B build -A x64 -DSHERPA_DIR="$(cygpath -m "$RUNNER_TEMP/sherpa")"
+          cmake --build build --config Release --target notive-diarize -j 4
+          mkdir out
+          cp build/Release/notive-diarize.exe out/notive-diarize-windows-x64.exe
+      - name: Smoke test
+        run: |
+          base=https://github.com/${GITHUB_REPOSITORY}/releases/download/stt-diarize-v1
+          mkdir smoke && cp out/notive-diarize-windows-x64.exe smoke/ && cd smoke
+          curl -fsSLO "$base/pyannote-segmentation-3.0.onnx"
+          curl -fsSLO "$base/campplus-zh-en.onnx"
+          curl -fsSL -o jfk.wav https://raw.githubusercontent.com/ggml-org/whisper.cpp/v1.9.6/samples/jfk.wav
+          tail -c +45 jfk.wav | ./notive-diarize-windows-x64.exe pyannote-segmentation-3.0.onnx campplus-zh-en.onnx 2 2 | tr -d '\r' > out.txt
+          cat out.txt
+          grep -q "^s " out.txt && grep -qx done out.txt
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload stt-diarize-v1 out/notive-diarize-windows-x64.exe -R "$GITHUB_REPOSITORY" --clobber
