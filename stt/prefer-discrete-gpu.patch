@@ -1,0 +1,48 @@
+diff --git a/src/whisper.cpp b/src/whisper.cpp
+index 0336bf7..93c8096 100644
+--- a/src/whisper.cpp
++++ b/src/whisper.cpp
+@@ -1280,24 +1280,25 @@ static ggml_backend_t whisper_backend_init_gpu(const whisper_context_params & pa
+ 
+     ggml_backend_dev_t dev = nullptr;
+ 
+-    int cnt = 0;
++    // Notive: 외장 GPU를 내장 GPU보다 먼저 고른다(1.9.6은 Vulkan이 나열한 순서의 첫 장치를 쓴다).
++    std::vector<ggml_backend_dev_t> discrete;
++    std::vector<ggml_backend_dev_t> integrated;
+     if (params.use_gpu) {
+         for (size_t i = 0; i < ggml_backend_dev_count(); ++i) {
+             ggml_backend_dev_t dev_cur = ggml_backend_dev_get(i);
+             enum ggml_backend_dev_type dev_type = ggml_backend_dev_type(dev_cur);
+             const char * dev_name = ggml_backend_dev_name(dev_cur);
+             WHISPER_LOG_INFO("%s: device %zu: %s (type: %d)\n", __func__, i, dev_name, dev_type);
+-            if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU || dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
+-                WHISPER_LOG_INFO("%s: found GPU device %zu: %s (type: %d, cnt: %d)\n", __func__, i, dev_name, dev_type, cnt);
+-                if (cnt == params.gpu_device) {
+-                    dev = dev_cur;
+-                }
+-
+-                if (++cnt > params.gpu_device) {
+-                    break;
+-                }
++            if (dev_type == GGML_BACKEND_DEVICE_TYPE_GPU) {
++                discrete.push_back(dev_cur);
++            } else if (dev_type == GGML_BACKEND_DEVICE_TYPE_IGPU) {
++                integrated.push_back(dev_cur);
+             }
+         }
++        discrete.insert(discrete.end(), integrated.begin(), integrated.end());
++        if (params.gpu_device >= 0 && (size_t) params.gpu_device < discrete.size()) {
++            dev = discrete[params.gpu_device];
++        }
+     }
+ 
+     if (dev == nullptr) {
+@@ -1306,6 +1307,7 @@ static ggml_backend_t whisper_backend_init_gpu(const whisper_context_params & pa
+     }
+ 
+     WHISPER_LOG_INFO("%s: using %s backend\n", __func__, ggml_backend_dev_name(dev));
++    WHISPER_LOG_INFO("%s: selected %s | %s (type: %d)\n", __func__, ggml_backend_dev_name(dev), ggml_backend_dev_description(dev), (int) ggml_backend_dev_type(dev));
+     ggml_backend_t result = ggml_backend_dev_init(dev, nullptr);
+     if (!result) {
+         WHISPER_LOG_ERROR("%s: failed to initialize %s backend\n", __func__, ggml_backend_dev_name(dev));

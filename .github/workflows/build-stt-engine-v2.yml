@@ -1,0 +1,98 @@
+# 축어록 플러그인의 Windows 엔진 v2: whisper.cpp 1.9.6 + 외장 GPU 우선 패치, Vulkan 로더(vulkan-1.dll) 동봉.
+# stt-engine-v1의 파일은 건드리지 않는다. publish=true일 때만 stt-engine-v2 릴리즈(미리 만들어 둔 것)에 올린다.
+name: Build STT engine v2 (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "stt-engine-v2 릴리즈에 올릴지"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-vulkan-headers
+            mingw-w64-ucrt-x86_64-vulkan-loader
+            mingw-w64-ucrt-x86_64-shaderc
+            mingw-w64-ucrt-x86_64-spirv-headers
+      - name: Fetch whisper.cpp v1.9.6 and apply the patch
+        run: |
+          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
+          test "$(git -C w rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
+          git -C w apply ../stt/prefer-discrete-gpu.patch
+      - name: Build
+        run: |
+          cmake -S w -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
+            -DGGML_VULKAN=ON -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DCMAKE_EXE_LINKER_FLAGS=-static
+          cmake --build build --target whisper-server
+          mkdir out
+          cp build/bin/whisper-server.exe out/whisper-server-windows-x64.exe
+          strip out/whisper-server-windows-x64.exe
+          cp /ucrt64/bin/vulkan-1.dll out/vulkan-1.dll
+          pacman -Q mingw-w64-ucrt-x86_64-vulkan-loader | tee out/loader-version.txt
+          ls /ucrt64/share/licenses/mingw-w64-vulkan-loader/ 2>/dev/null || true
+      - name: Check DLL imports
+        run: |
+          for f in out/whisper-server-windows-x64.exe out/vulkan-1.dll; do
+            echo "== $f"; objdump -p "$f" | grep -E "DLL Name|architecture" | tee "imports-$(basename $f).txt"
+            grep -q "x86-64" <(objdump -f "$f")
+            ! grep -Ei "libstdc|libgcc|libwinpthread|libgomp" "imports-$(basename $f).txt"
+          done
+      - name: Smoke test (bundled loader, no GPU on the runner, so this is the CPU fallback)
+        run: |
+          base=https://github.com/${GITHUB_REPOSITORY}/releases/download/stt-engine-v1
+          mkdir smoke && cp out/whisper-server-windows-x64.exe out/vulkan-1.dll smoke/
+          cd smoke
+          curl -fsSLO "$base/ggml-small.bin" && curl -fsSLO "$base/ggml-silero-v5.1.2.bin"
+          # 시스템의 DLL이 아니라 옆에 둔 로더만 쓰게 PATH를 비운다.
+          run() {
+            PATH=/c/Windows/System32 ./whisper-server-windows-x64.exe --host 127.0.0.1 --port 8917 -l en --vad -vm ggml-silero-v5.1.2.bin -m ggml-small.bin "$@" > server.log 2>&1 &
+            pid=$!
+            for i in $(seq 1 120); do curl -fs http://127.0.0.1:8917/health >/dev/null && break; sleep 1; done
+            out=$(curl -fsS http://127.0.0.1:8917/inference -F response_format=json -F file=@../w/samples/jfk.wav) || { cat server.log; exit 1; }
+            kill $pid
+            echo "$out"; grep "whisper_backend_init_gpu" server.log || true
+            # GPU 선택 단계를 실제로 지났는지(장치를 골랐거나 없다고 했거나) 확인한다.
+            grep -Eq "whisper_backend_init_gpu: (selected|no GPU found)" server.log
+            echo "$out" | grep -qi country
+          }
+          echo "--- 로더만 동봉, 러너에는 GPU가 없다: GPU 켬"; run
+          echo "--- GPU 끔"; run -ng
+          echo "--- GPU 끔 + 드라이버 차단 환경 변수"; VK_DRIVER_FILES=notive-no-vulkan.json VK_ICD_FILENAMES=notive-no-vulkan.json run -ng
+          echo "--- (참고) 로더 없이 실행하면 어떻게 되는지"
+          mkdir ../noloader && cp whisper-server-windows-x64.exe ../noloader/ && (cd ../noloader && PATH=/c/Windows/System32 ./whisper-server-windows-x64.exe --help > help.log 2>&1; echo "exit=$?"; head -2 help.log) || true
+      - name: Upload as a workflow artifact
+        if: ${{ !inputs.publish }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: stt-engine-v2-windows
+          path: |
+            out/whisper-server-windows-x64.exe
+            out/vulkan-1.dll
+            out/loader-version.txt
+      - name: Upload to the stt-engine-v2 release
+        if: ${{ inputs.publish }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload stt-engine-v2 out/whisper-server-windows-x64.exe out/vulkan-1.dll -R "$GITHUB_REPOSITORY"
