@@ -36,9 +36,9 @@ jobs:
             mingw-w64-ucrt-x86_64-spirv-headers
       - name: Fetch whisper.cpp v1.9.6 and apply the patch
         run: |
-          git clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
+          git -c core.autocrlf=false clone --depth 1 --branch v1.9.6 https://github.com/ggml-org/whisper.cpp w
           test "$(git -C w rev-parse HEAD)" = 96ec4d9823e9d0211944172da35f9f29134af990
-          git -C w apply ../stt/prefer-discrete-gpu.patch
+          git -C w apply --ignore-whitespace ../stt/prefer-discrete-gpu.patch
       - name: Build
         run: |
           cmake -S w -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
